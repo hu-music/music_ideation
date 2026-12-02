@@ -8,37 +8,7 @@ import numpy as np
 import pandas as pd
 
 
-DEFAULT_EXCLUDE_EXACT = {
-    "row_id",
-    "location",
-    "caption",
-    "test_set",
-    "key",
-    "time_signature",
-    "tempo",
-    "duration",
-    "genre",
-    "mood",
-    "instrument_summary",
-    "chord_summary",
-    "midi_path",
-    "status",
-    "error",
-    "elapsed_sec",
-    "meta__duration_sec",
-    "meta__all_chords_count",
-    "meta__chord_summary_count",
-    "meta__chord_summary_entropy",
-    "seg__num_segments",
-    "seg__beat_window",
-    "seg__hop_beats",
-}
-
-DEFAULT_EXCLUDE_PREFIXES = (
-    "global__duration_sec",
-    "global__num_tracks_",
-    "global__num_notes_",
-)
+FEATURE_SCHEMA = Path(__file__).with_name("feature_schema_159.json")
 
 
 def read_shards(directory: Path, pattern: str) -> pd.DataFrame:
@@ -52,35 +22,21 @@ def read_shards(directory: Path, pattern: str) -> pd.DataFrame:
     return df
 
 
-def numeric_feature_columns(df: pd.DataFrame) -> list[str]:
-    cols: list[str] = []
-    for col in df.columns:
-        if col in DEFAULT_EXCLUDE_EXACT:
-            continue
-        if any(col.startswith(prefix) for prefix in DEFAULT_EXCLUDE_PREFIXES):
-            continue
-        if col.endswith("_seg"):
-            continue
-        if col.endswith("_piece"):
-            continue
-        series = pd.to_numeric(df[col], errors="coerce")
-        if series.notna().mean() < 0.95:
-            continue
-        cols.append(col)
-    return cols
-
-
-def clean_numeric_matrix(df: pd.DataFrame, feature_cols: list[str]) -> pd.DataFrame:
+def fixed_feature_matrix(df: pd.DataFrame) -> pd.DataFrame:
+    feature_cols = json.loads(FEATURE_SCHEMA.read_text(encoding="utf-8"))
+    if len(feature_cols) != 159 or len(set(feature_cols)) != 159:
+        raise ValueError(f"Expected 159 unique feature names in {FEATURE_SCHEMA}")
+    if df.empty:
+        raise ValueError("No successful pieces matched between the two feature inputs")
+    missing = [col for col in feature_cols if col not in df.columns]
+    if missing:
+        raise ValueError(f"Missing required MIDI features: {', '.join(missing)}")
     x = df[feature_cols].apply(pd.to_numeric, errors="coerce")
     x = x.replace([np.inf, -np.inf], np.nan)
-    all_nan = x.columns[x.notna().sum(axis=0) == 0].tolist()
-    if all_nan:
-        x = x.drop(columns=all_nan)
-    x = x.fillna(x.median(numeric_only=True)).fillna(0.0)
-    constant_cols = [c for c in x.columns if x[c].nunique(dropna=False) <= 1]
-    if constant_cols:
-        x = x.drop(columns=constant_cols)
-    return x
+    invalid = x.columns[x.isna().all()].tolist()
+    if invalid:
+        raise ValueError(f"Required MIDI features have no finite numeric values: {', '.join(invalid)}")
+    return x.fillna(x.median())
 
 
 def main():
@@ -96,7 +52,7 @@ def main():
     parser.add_argument(
         "--exclude-meta-features",
         action="store_true",
-        help="Exclude meta__ columns so the feature space only uses descriptors computable for generated MIDI.",
+        help="Backward compatibility: the fixed paper schema already excludes metadata features.",
     )
     args = parser.parse_args()
 
@@ -135,10 +91,7 @@ def main():
     )
     print(f"merged rows={len(merged)} cols={len(merged.columns)}")
 
-    feature_cols = numeric_feature_columns(merged)
-    if args.exclude_meta_features:
-        feature_cols = [c for c in feature_cols if not c.startswith("meta__")]
-    x = clean_numeric_matrix(merged, feature_cols)
+    x = fixed_feature_matrix(merged)
     feature_cols = list(x.columns)
 
     ids = merged[id_cols + [c for c in ["caption", "key", "time_signature", "tempo", "duration"] if c in merged.columns]]
@@ -153,9 +106,7 @@ def main():
         "merged_cols": int(len(merged.columns)),
         "model_feature_count": int(len(feature_cols)),
         "feature_cols": feature_cols,
-        "exclude_meta_features": bool(args.exclude_meta_features),
-        "excluded_exact": sorted(DEFAULT_EXCLUDE_EXACT),
-        "excluded_prefixes": list(DEFAULT_EXCLUDE_PREFIXES),
+        "feature_schema": FEATURE_SCHEMA.name,
     }
     (out_dir / "path_feature_report.json").write_text(
         json.dumps(report, indent=2),

@@ -14,7 +14,7 @@ python code/preprocessing/p01b_extract_human_segment_features.py --jsonl data/tr
 python code/preprocessing/p01c_human_feature_merge.py --stage1-dir work/pieces --segment-dir work/segments --exclude-meta-features --out-dir work/features
 ```
 
-This produces `work/features/path_feature_matrix.csv` (MIDI descriptors) and `path_feature_ids.csv` (piece IDs aligned with the matrix).
+This produces `work/features/path_feature_matrix.csv` (the paper's 159 MIDI descriptors in their original order) and `path_feature_ids.csv` (piece IDs aligned with the matrix). The merge keeps constant columns and fails if a required feature is missing; see `code/preprocessing/feature_schema_159.json`.
 
 ## 2. Training
 
