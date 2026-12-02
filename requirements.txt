@@ -1,0 +1,13 @@
+pretty_midi>=0.2.10
+music21>=9.1.0
+numpy>=1.24
+scipy>=1.10
+pandas>=1.5
+scikit-learn>=1.2
+joblib>=1.2
+torch>=2.0
+transformers>=4.45
+peft>=0.12
+tqdm>=4.66
+sentence-transformers
+anticipation @ git+https://github.com/jthickstun/anticipation.git@af37397922665a0fb8d474d7988b0f3755a38d45

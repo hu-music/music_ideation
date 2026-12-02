@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+work/
+generated/
+prompt.txt
+/data/*
+!/data/.gitkeep
+/models/**
+!/models/*/
+!/models/*/.gitkeep
