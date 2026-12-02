@@ -297,13 +297,21 @@ def sample_ddim(model: SkillDenoiser, cond: torch.Tensor, n: int, skill_dim: int
     return x
 
 
-def greedy_diverse_select(x: np.ndarray, match_scores: np.ndarray, k: int, diversity_weight: float, seed: int) -> list[int]:
+def greedy_diverse_select(x: np.ndarray, match_scores: np.ndarray, k: int, diversity_weight: float, seed: int, prior: np.ndarray | None = None) -> list[int]:
     if len(x) == 0:
         return []
     k = min(k, len(x))
     rng = np.random.default_rng(seed)
-    selected = [int(np.argmax(match_scores + rng.random(len(x)) * 1e-8))]
+    score = match_scores + rng.random(len(x)) * 1e-8
+    prior_dist = None
+    if prior is not None and len(prior):
+        prior_dist = pairwise_distances(x, prior, metric="euclidean").min(axis=1)
+        scale = max(float(np.percentile(prior_dist, 95)), 1e-8)
+        score += diversity_weight * np.clip(prior_dist / scale, 0.0, 1.0)
+    selected = [int(np.argmax(score))]
     min_dist = pairwise_distances(x, x[selected], metric="euclidean").ravel()
+    if prior_dist is not None:
+        min_dist = np.minimum(min_dist, prior_dist)
     norm = np.percentile(min_dist, 95)
     norm = norm if norm > 1e-8 else 1.0
     while len(selected) < k:
@@ -616,7 +624,12 @@ def sample(args: argparse.Namespace) -> None:
     density = (density - density.min()) / (density.max() - density.min()) if density.max() > density.min() else np.ones_like(density)
     match = args.validity_weight * density + args.postfilter_weight * candidate_post
     match = (match - match.min()) / (match.max() - match.min()) if match.max() > match.min() else np.ones_like(match)
-    selected_local = greedy_diverse_select(candidates, match.astype(np.float32), args.k, args.diversity_weight, args.seed)
+    prior = None
+    if args.prior_skills:
+        prior = np.asarray(json.loads(Path(args.prior_skills).read_text(encoding="utf-8")), dtype=np.float32)
+        if prior.ndim != 2 or prior.shape[1] != len(skills) or not np.isfinite(prior).all():
+            raise ValueError("Prior skills must be a JSON array of finite router skill vectors")
+    selected_local = greedy_diverse_select(candidates, match.astype(np.float32), args.k, args.diversity_weight, args.seed, prior)
     selected = candidates[selected_local]
     selected_nn = candidate_nn[selected_local]
     selected_nn_idx = candidate_nn_idx[selected_local]
@@ -771,6 +784,7 @@ def main() -> None:
     sp.add_argument("--router-dir", default="outputs/p07b_diffusion_skill_router")
     sp.add_argument("--out-dir", default="outputs/p07b_generated_skill_selection")
     sp.add_argument("--prompt", required=True)
+    sp.add_argument("--prior-skills", default="", help="JSON vectors retained in earlier interpretation rounds.")
     sp.add_argument("--pool", default="")
     sp.add_argument("--n-candidates", type=int, default=256)
     sp.add_argument("--k", type=int, default=20)

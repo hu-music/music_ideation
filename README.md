@@ -6,7 +6,7 @@ Run the commands from the project root on Linux with Python 3.10 and BF16-capabl
 
 ## 1. Data preprocessing
 
-Download MidiCaps, put its training metadata at `data/train.json` (one JSON object per line), and extract the original MIDI files under `data/midicaps/`. Each metadata `location` must resolve relative to `data/midicaps/`. Do not include the held-out test pieces in training.
+Download MidiCaps, put its training metadata at `data/train.json` (one JSON object per line), and extract the original MIDI files under `data/midicaps/`. Each metadata `location` must resolve relative to `data/midicaps/`.
 
 ```bash
 python code/preprocessing/p01a_extract_human_piece_features.py --jsonl data/train.json --midi-root data/midicaps --out-dir work/pieces
@@ -40,31 +40,24 @@ torchrun --standalone --nproc_per_node=2 code/generator/p04b_train_midillm_skill
 
 ## 3. Inference
 
-You can skip training when using the matching pretrained artifacts. They are not included in the Git repository. Set `MODEL_ROOT` to the directory containing these three subdirectories:
+Download the [pretrained models](https://drive.google.com/drive/folders/1vj4QcBe4_cUku3PUkVlKGYyPhM-Yv0PZ?usp=sharing) and place `router/` and `generator/` under `models/`. The MIDI-LLM base model is loaded separately.
 
-```text
-<MODEL_ROOT>/
-  autoencoder/                       # skill_autoencoder.pt, skill_feature_scaler.joblib
-  router/                            # diffusion_skill_router.pt, condition_encoder_config.json,
-                                     # tfidf_vectorizer.joblib, human_skill_pool.csv
-  generator/                         # skill_adapter_config.json, skill_modulator.pt,
-                                     # lora_model/adapter_config.json and adapter weights
-```
-
-The autoencoder is used to construct the skill space during training and is not needed to generate MIDI with an existing router. The `slseanwu/MIDI-LLM_Llama-3.2-1B` base model is loaded separately. Use compatible dependencies and only trusted checkpoint files.
+**Direct routing (no API key):**
 
 ```bash
-MODEL_ROOT=models
-GENERATOR_DIR="$MODEL_ROOT/generator"
 printf '%s\n' 'Compose a happy piece for a spring morning.' > prompt.txt
-CUDA_VISIBLE_DEVICES=0 PYTHONPATH=code/generator python code/inference/p05_generate_midillm_skill_lora.py --prompts-file prompt.txt --router-script code/router/p03_train_skill_router.py --router-dir "$MODEL_ROOT/router" --checkpoint "$GENERATOR_DIR" --skills-per-prompt 20 --temperature 0.6 --max-new-tokens 1536 --out-dir generated/morning
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=code/generator python code/inference/p05_generate_midillm_skill_lora.py --prompts-file prompt.txt --router-script code/router/p03_train_skill_router.py --router-dir models/router --checkpoint models/generator --skills-per-prompt 20 --temperature 0.6 --max-new-tokens 1536 --out-dir generated/morning
 ```
 
-If you followed Section 2 instead, set `GENERATOR_DIR="$MODEL_ROOT/generator/checkpoint-7000"`. For a quick smoke run, change `--skills-per-prompt` to `2` and check that both rows in `generated/morning/generated_manifest.csv` have `status=ok` and both MIDI files exist.
+MIDI files are written to `generated/morning/`. For weights trained in Section 2, use `--checkpoint models/generator/checkpoint-7000`.
 
-Use a fresh output directory. The program samples candidate skills for each prompt, selects a diverse set, and writes the selected skill vectors, MIDI files, and a generation manifest. To enable the server implementation's optional repetition-triggered switching, pass `--enable-skill-switching` and configure `--switch-interval`, `--switch-window-tokens`, and `--switch-repetition-threshold`.
+**With DeepSeek conceptual interpretation:** Enter your DeepSeek API key when prompted. This mode sends the prompt to DeepSeek and saves the interpretations alongside the generated MIDI files.
 
-The recovered server implementation conditions the router on the original prompt and does not include the separate frozen-LLM interpretation call described in the paper. The example is a generation recipe, not a verified reproduction of the paper's experimental settings.
+```bash
+read -rsp 'DeepSeek API key: ' DEEPSEEK_API_KEY; printf '\n'; export DEEPSEEK_API_KEY
+printf '%s\n' 'Compose a happy piece for a spring morning.' > prompt.txt
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=code/generator python code/inference/p05_generate_midillm_skill_lora.py --prompts-file prompt.txt --router-script code/router/p03_train_skill_router.py --router-dir models/router --checkpoint models/generator --skills-per-prompt 20 --temperature 0.6 --max-new-tokens 1536 --out-dir "generated/morning_deepseek_$(date +%Y%m%d_%H%M%S)" --enable-conceptual-interpretation
+```
 
 ## Citation
 

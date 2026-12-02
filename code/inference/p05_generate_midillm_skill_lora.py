@@ -15,6 +15,7 @@ import torch
 from anticipation.convert import events_to_midi
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from conceptual_interpretations import generate_interpretations
 from p04b_train_midillm_skill_lora import SkillGatedCausalLM
 
 AMT_GPT2_BOS_ID = 55026
@@ -94,6 +95,7 @@ def build_selected_skills_via_router(
     router_eta: float,
     skills_per_prompt: int,
     out_dir: Path,
+    interpretation_model: str = "",
 ) -> Path:
     router_root = out_dir / "router_samples"
     router_root.mkdir(parents=True, exist_ok=True)
@@ -102,27 +104,50 @@ def build_selected_skills_via_router(
         prompt_id = f"G{i:03d}"
         prompt_dir = router_root / f"{prompt_id}_{safe_name(prompt)}"
         prompt_dir.mkdir(parents=True, exist_ok=True)
-        cmd = [
-            sys.executable, router_script, "sample",
-            "--router-dir", router_dir,
-            "--out-dir", str(prompt_dir),
-            "--prompt", prompt,
-            "--n-candidates", str(int(router_candidates)),
-            "--k", str(int(skills_per_prompt)),
-            "--sample-steps", str(int(router_sample_steps)),
-            "--eta", str(float(router_eta)),
-            "--device", router_device,
-        ]
-        run_cmd(cmd)
-        csvs = sorted(prompt_dir.glob("generated_skills_*_k*.csv"), key=lambda p: p.stat().st_mtime, reverse=True)
-        if not csvs:
-            raise FileNotFoundError(f"No generated_skills csv found in {prompt_dir}")
-        df = pd.read_csv(csvs[0]).head(int(skills_per_prompt)).copy()
-        df.insert(0, "prompt_id", prompt_id)
-        df.insert(1, "sample_idx", list(range(len(df))))
-        if "selection_prompt" not in df.columns:
-            df.insert(2, "selection_prompt", prompt)
-        rows.append(df)
+        conditions = generate_interpretations(prompt, skills_per_prompt, interpretation_model) if interpretation_model else [prompt]
+        n_selected = 1 if interpretation_model else skills_per_prompt
+        prior = []
+        if interpretation_model:
+            (prompt_dir / "conceptual_interpretations.json").write_text(
+                json.dumps({"prompt": prompt, "model": interpretation_model, "interpretations": conditions}, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        for idx, condition in enumerate(conditions):
+            round_dir = prompt_dir / f"interpretation_{idx + 1:03d}" if interpretation_model else prompt_dir
+            # A new directory prevents accidentally reading stale per-round CSVs.
+            if interpretation_model:
+                round_dir.mkdir(exist_ok=False)
+            cmd = [
+                sys.executable, router_script, "sample",
+                "--router-dir", router_dir,
+                "--out-dir", str(round_dir),
+                "--prompt", condition,
+                "--n-candidates", str(int(router_candidates)),
+                "--k", str(int(n_selected)),
+                "--sample-steps", str(int(router_sample_steps)),
+                "--eta", str(float(router_eta)),
+                "--device", router_device,
+            ]
+            if prior:
+                prior_path = round_dir / "prior_skills.json"
+                prior_path.write_text(json.dumps(prior), encoding="utf-8")
+                cmd.extend(["--prior-skills", str(prior_path)])
+            run_cmd(cmd)
+            csvs = sorted(round_dir.glob("generated_skills_*_k*.csv"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if not csvs:
+                raise FileNotFoundError(f"No generated_skills csv found in {round_dir}")
+            df = pd.read_csv(csvs[0]).head(n_selected).copy()
+            df.insert(0, "prompt_id", prompt_id)
+            df.insert(1, "sample_idx", list(range(idx, idx + len(df))))
+            if interpretation_model:
+                if len(df) != 1:
+                    raise ValueError(f"Expected one routed skill for interpretation {idx + 1}")
+                prior.append(df[skill_columns(df)].iloc[0].tolist())
+                df["conceptual_interpretation"] = condition
+                df["selection_rank"] = idx + 1
+            if interpretation_model or "selection_prompt" not in df.columns:
+                df["selection_prompt"] = prompt
+            rows.append(df)
     merged = pd.concat(rows, ignore_index=True)
     out_csv = out_dir / f"selected_skills_router_k{int(skills_per_prompt)}.csv"
     merged.to_csv(out_csv, index=False)
@@ -405,6 +430,8 @@ def main() -> None:
     parser.add_argument("--router-candidates", type=int, default=256)
     parser.add_argument("--router-sample-steps", type=int, default=50)
     parser.add_argument("--router-eta", type=float, default=0.0)
+    parser.add_argument("--enable-conceptual-interpretation", action="store_true", help="Use DeepSeek to produce distinct MidiCaps-style router conditions.")
+    parser.add_argument("--deepseek-model", default="deepseek-flash")
     parser.add_argument("--checkpoint", required=True, help="checkpoint-* directory from p09")
     parser.add_argument("--base-model", default="slseanwu/MIDI-LLM_Llama-3.2-1B")
     parser.add_argument("--out-dir", default="outputs/p05_midillm_skill_lora_generations")
@@ -421,6 +448,8 @@ def main() -> None:
     parser.add_argument("--switch-window-tokens", type=int, default=48)
     parser.add_argument("--switch-repetition-threshold", type=float, default=0.92)
     args = parser.parse_args()
+    if args.enable_conceptual_interpretation and (args.selected_skills or args.selected_skills_cache):
+        parser.error("Conceptual interpretation requires prompt input without preselected or cached skills.")
 
     ckpt = Path(args.checkpoint).resolve()
     cfg = json.loads((ckpt / "skill_adapter_config.json").read_text(encoding="utf-8"))
@@ -491,6 +520,7 @@ def main() -> None:
                 router_eta=args.router_eta,
                 skills_per_prompt=args.skills_per_prompt,
                 out_dir=out_dir,
+                interpretation_model=args.deepseek_model if args.enable_conceptual_interpretation else "",
             )
             if cache_path is not None:
                 cache_path.parent.mkdir(parents=True, exist_ok=True)
